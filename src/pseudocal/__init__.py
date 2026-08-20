@@ -12,8 +12,9 @@ arXiv:2309.09855) by one of the paper's authors, built on top of the UniCal++ pa
     2. UniCal-M — medium-range residual refinement (the UniCal++ model).
     3. UniCal-S — fine-range residual refinement (the UniCal++ model).
 
-Stages 2 and 3 are reused directly from ``unical``; only the PseudoPillars stage
-and the cascade orchestration are implemented here.
+Stages 2 and 3 are reused directly from ``unical``. An optional 4th stage
+(NID photometric refine) hands the learned cascade off into a classical
+direct basin — ICRA 2027 BEV-to-Direct; see ``scripts/run_icra2027.py``.
 """
 
 __version__ = "0.1.0"

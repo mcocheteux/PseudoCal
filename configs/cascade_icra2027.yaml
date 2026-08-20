@@ -1,0 +1,25 @@
+# ICRA 2027 BEV-to-Direct cascade: frozen PseudoPillars → UniCal-M → UniCal-S → NID.
+#
+# Default depth=dummy so construction does not download a new backbone.
+# Point at real checkpoints + depth=depth_anything only when those weights
+# already live on disk (MacBook / HF cache).
+#
+#   python cascade.py --config-name=cascade_icra2027 \
+#       data_dir=/path/to/kitti_raw limit=8 \
+#       +ckpt.pseudopillars=logs/checkpoints/pseudopillars/last.ckpt \
+#       +ckpt.unical_m=logs/checkpoints/unical_m/last.ckpt \
+#       +ckpt.unical_s=logs/checkpoints/unical_s/last.ckpt
+#
+# Paper tables: python scripts/run_icra2027.py E0  (and E1, E2, E3).
+
+defaults:
+  - cascade
+  - override /depth: dummy
+  - _self_
+
+limit: 8
+accelerator: auto
+cache_dir: logs/cascade_cache
+
+nid:
+  enabled: true

@@ -5,7 +5,9 @@ Usage:
     python evaluate.py data_dir=/path/to/kitti_raw model=pseudopillars data=kitti_pillars \
         +ckpt=logs/checkpoints/pseudopillars/last.ckpt
 
-For end-to-end (3-stage) calibration metrics, use ``cascade.py`` instead.
+For end-to-end cascade metrics, use ``cascade.py``. For the ICRA 2027
+BEV-to-Direct paper tables (E0–E3 on KITTI-C2L, including the NID refine and
+E2 extra columns), use ``python scripts/run_icra2027.py E2``.
 """
 
 from __future__ import annotations

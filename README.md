@@ -51,7 +51,7 @@ project style.
 
 ---
 
-## How it works — a 3-stage cascade
+## How it works — cascade (learned BEV + optional direct NID)
 
 ```
                     ┌──────────────────────── stage 1: PseudoPillars (coarse, init-free) ────────────────────────┐
@@ -65,6 +65,9 @@ project style.
                                                    │
                                                    ▼
             stage 3: UniCal-S  (fine ±1°/±10 cm refinement)       ─── reused from unical-plus
+                                                   │
+                                                   ▼
+            stage 4 (optional): NID photometric refine (CPU, ±5° basin)
 ```
 
 | Stage | Role | Decalibration range | Source |
@@ -72,14 +75,15 @@ project style.
 | **PseudoPillars** | coarse, initialisation-free | ±15°/±15°/±180°, ±100 cm | this repo (`pseudocal`) |
 | **UniCal-M** | medium residual refinement | ±6°, ±60 cm | `unical.models.module.UniCal` |
 | **UniCal-S** | fine residual refinement | ±1°, ±10 cm | `unical.models.module.UniCal` |
+| **NID** (optional) | classical photometric refine | ±5°, ±20 cm basin | this repo (`nid_refine.py`) |
 
 Each refiner's training range is matched to the actual residual distribution left by the stage
 before it, rather than an arbitrary fixed window — a stage can only correct what it was trained to
 see.
 
 The two refinement stages **are** the UniCal++ model trained on tighter ranges, so they come
-directly from the `unical-plus` dependency. Only the PseudoPillars stage and the cascade
-orchestration are new here. PseudoCal also reuses UniCal's MobileViT backbone, split regression
+directly from the `unical-plus` dependency. The PseudoPillars stage, cascade
+orchestration, and optional NID photometric refine live here. PseudoCal also reuses UniCal's MobileViT backbone, split regression
 head, regression + spatial losses, calibration metrics, `Transform` geometry, and KITTI parsing.
 
 ---
@@ -158,6 +162,52 @@ python cascade.py data_dir=/path/to/kitti_raw \
   +ckpt.unical_s=logs/checkpoints/unical_s/last.ckpt
 ```
 
+Optional 4th stage (classical NID photometric refine, CPU): `nid.enabled=true`, or
+`python cascade.py --config-name=cascade_icra2027 ...` (`depth=dummy` so nothing
+new is downloaded).
+
+### ICRA 2027 BEV-to-Direct (E0–E3, MacBook)
+
+The paper method is the frozen cascade plus a 6-DoF NID refine
+(`src/pseudocal/cascade/nid_refine.py`) that polishes the pose inside the
+photometric basin after PseudoPillars has captured ±180° yaw. **No training.**
+Neural forwards are cached so a MacBook does not re-download or re-forward.
+
+```bash
+# defaults: 8 frames, depth=dummy, cache at logs/cascade_cache
+python scripts/run_icra2027.py E0
+python scripts/run_icra2027.py E1
+python scripts/run_icra2027.py E2   # NID from identity / PP-only / full cascade
+python scripts/run_icra2027.py E3   # stage ablation + ms/frame (CPU/MPS)
+```
+
+| Exp | What |
+|-----|------|
+| **E0** | Full cascade vs UniCal++-only on the same KITTI-C2L init |
+| **E1** | Extreme-range stress: `T_init = Rz(U[-180°,180°]) · T_gt` |
+| **E2** | NID from identity / PseudoPillars-only / full cascade, plus extra columns |
+| **E3** | Per-stage ablation + ms/frame |
+
+**E2 extra columns** (CSV/JSON, cached under `logs/cascade_cache/e2/`):
+
+1. `nid_vs_gt` — same histogram NID as the refine, predicted projection vs GT projection (grayscale samples of the same LiDAR points). 0 when `T_hat = T_gt`.
+2. `mean_point_to_edge_px` — mean L2 pixel distance from `T_hat`-projected LiDAR to PseudoCal's Canny (`canny_edge_mask`, thresholds 50/150, no extra detector).
+3. `fusion_safe` — pass iff `nid_vs_gt ≤ τ_nid` **and** `se3(T_NID T_cascade⁻¹) ≤ τ_se3`. Thresholds are the **95th percentile on val** (KITTI-C2L `train.parquet` sequence `07`) among frames with post-NID rot MAE < 2° and trans MAE < 20 cm. Abstain if either signal exceeds. `test_pass_rate` is the fraction of test frames that pass.
+
+Expected local paths (nothing is downloaded):
+
+```
+KITTI raw:    $PSEUDOCAL_KITTI_RAW   (default data/kitti_raw)
+KITTI-C2L:    $PSEUDOCAL_KITTI_C2L   (default data/kitti_c2l)  # train.parquet, test.parquet
+Checkpoints:  $PSEUDOCAL_CKPT_DIR    (default logs/checkpoints/{pseudopillars,unical_m,unical_s}/last.ckpt)
+Cache:        $PSEUDOCAL_CACHE_DIR   (default logs/cascade_cache)
+```
+
+If KITTI-C2L or checkpoints are missing the script exits with a clear error (exit 2)
+instead of fetching data. Build the cache once with checkpoints present, then replay
+on the MacBook (`--accelerator mps` for frozen forwards; NID always CPU). Writes
+`<stem>.json` and `<stem>.csv` (default `logs/icra2027/E{0,1,2,3}`).
+
 ### Tests
 
 ```bash
@@ -206,10 +256,11 @@ src/pseudocal/
 ├── losses/        Euler-angle regression loss for the coarse stage
 ├── models/        PseudoPillars LightningModule + spatial backbone
 ├── data/          PseudoKittiDataset / DataModule (raw image + raw LiDAR)
-└── cascade/       CascadeCalibrator + per-stage wrappers
+└── cascade/       CascadeCalibrator + per-stage wrappers + NID refine + E0–E3
 configs/           Hydra configs (model, data, depth, experiment, logger, cascade)
 deploy/vast/       provision / download / train scripts for Vast.ai
 notebooks/         offline pipeline walkthrough (demo.ipynb)
+scripts/           ICRA 2027 E0–E3 entry (`run_icra2027.py`)
 tests/             pytest suite
 train.py  evaluate.py  cascade.py
 ```

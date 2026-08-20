@@ -1,12 +1,17 @@
 # End-to-end cascade evaluation config (used by cascade.py).
 #
-# Loads all three trained stages and runs them in sequence on the test split,
+# Loads the trained stages and runs them in sequence on the test split,
 # starting from a large (initialisation-free regime) decalibration.
 #
 #   python cascade.py data_dir=/path/to/kitti_raw \
 #       +ckpt.pseudopillars=logs/checkpoints/pseudopillars/last.ckpt \
 #       +ckpt.unical_m=logs/checkpoints/unical_m/last.ckpt \
 #       +ckpt.unical_s=logs/checkpoints/unical_s/last.ckpt
+#
+# Optional 4th stage (ICRA 2027 BEV-to-Direct photometric refine):
+#   python cascade.py ... nid.enabled=true
+#
+# Does not download new backbones. depth=dummy keeps construction offline.
 
 defaults:
   - depth: depth_anything
@@ -19,14 +24,32 @@ defaults:
 data_dir: ???
 seed:     42
 limit:    null          # cap the number of test frames (null = all)
-accelerator: auto       # cpu / cuda / auto
+accelerator: auto       # cpu / cuda / mps / auto
+cache_dir: null         # e.g. logs/cascade_cache — skip re-forwards on replay
 
 # Checkpoints (override on the CLI). A null path runs that stage with random/init
-# weights — useful only for smoke-testing the wiring.
+# weights — useful only for smoke-testing the wiring. Never downloads weights.
 ckpt:
   pseudopillars: null
   unical_m:      null
   unical_s:      null
+
+# Optional classical NID refine (CPU, numpy+scipy). Off by default so the
+# published 3-stage cascade is unchanged; enable with nid.enabled=true.
+nid:
+  enabled: false
+  n_bins: 32
+  image_feature: grayscale   # grayscale | edge  (Pandey intensity–intensity)
+  lidar_feature: intensity   # intensity | depth
+  method: Nelder-Mead
+  maxiter: 80
+  rot_bound_deg: 5.0         # photometric basin; not a ±180° capture substitute
+  trans_bound_m: 0.20
+  min_depth: 2.0
+  max_depth: 80.0
+  max_points: 8192
+  min_points: 32
+  seed: 0
 
 # Test dataset providing raw frames + the (deterministic) large decalibration to fix.
 dataset:

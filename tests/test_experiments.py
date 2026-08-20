@@ -1,0 +1,57 @@
+"""Experiment entrypoints skip cleanly without KITTI-C2L / checkpoints."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("unical")
+
+from pseudocal.cascade.experiments import (  # noqa: E402
+    ExperimentPaths,
+    run_experiment,
+    write_results,
+)
+from pseudocal.cascade.local_data import MissingLocalDataError, require_kitti_c2l  # noqa: E402
+
+
+def test_require_kitti_c2l_errors_with_expected_layout(tmp_path: Path) -> None:
+    with pytest.raises(MissingLocalDataError, match="KITTI-C2L") as exc:
+        require_kitti_c2l(tmp_path / "missing")
+    assert "PSEUDOCAL_KITTI_C2L" in str(exc.value)
+    assert "train.parquet" in str(exc.value) or "test.parquet" in str(exc.value)
+
+
+def test_run_experiment_skips_without_dataset(tmp_path: Path) -> None:
+    paths = ExperimentPaths(
+        kitti_raw=tmp_path / "kitti_raw",
+        kitti_c2l=tmp_path / "kitti_c2l",
+        ckpt_dir=tmp_path / "ckpts",
+        cache_dir=tmp_path / "cache",
+    )
+    with pytest.raises(MissingLocalDataError, match="KITTI-C2L"):
+        run_experiment("E0", paths=paths, limit=2, out=tmp_path / "e0")
+
+
+def test_write_results_json_csv(tmp_path: Path) -> None:
+    payload = {
+        "experiment": "E2",
+        "rows": [
+            {
+                "sample_id": "a",
+                "e2_init": "full",
+                "rot_mae_deg": 1.2,
+                "trans_mae_cm": 3.4,
+                "nid_vs_gt": 0.1,
+                "mean_point_to_edge_px": 2.0,
+                "fusion_safe": True,
+            }
+        ],
+        "gate": {"test_pass_rate": 1.0},
+    }
+    json_path, csv_path = write_results(tmp_path / "E2", payload)
+    text = json_path.read_text()
+    assert "nid_vs_gt" in text and "fusion_safe" in text
+    csv = csv_path.read_text()
+    assert "nid_vs_gt" in csv and "mean_point_to_edge_px" in csv

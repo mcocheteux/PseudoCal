@@ -47,4 +47,11 @@ def test_cascade_config_composes() -> None:
     cfg = _compose(["data_dir=/tmp/kitti", "depth=dummy"], config_name="cascade")
     # Each stage's model config is present and the dataset/preprocessor instantiate.
     assert "pseudopillars" in cfg and "unical_m" in cfg and "unical_s" in cfg
+    assert not cfg.nid.enabled
     instantiate(cfg.preprocessor)
+
+
+def test_icra2027_cascade_config_enables_nid_without_new_backbone() -> None:
+    cfg = _compose(["data_dir=/tmp/kitti"], config_name="cascade_icra2027")
+    assert cfg.nid.enabled
+    assert cfg.depth._target_.endswith("DummyDepthEstimator")
