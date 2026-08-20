@@ -51,7 +51,10 @@ def test_cascade_config_composes() -> None:
     instantiate(cfg.preprocessor)
 
 
-def test_icra2027_cascade_config_enables_nid_without_new_backbone() -> None:
+def test_icra2027_cascade_config_uses_on_disk_depth_anything() -> None:
     cfg = _compose(["data_dir=/tmp/kitti"], config_name="cascade_icra2027")
     assert cfg.nid.enabled
-    assert cfg.depth._target_.endswith("DummyDepthEstimator")
+    assert cfg.limit is None
+    assert cfg.depth._target_.endswith("DepthAnythingV2MetricEstimator")
+    assert cfg.depth.local_files_only
+    assert not cfg.depth._target_.endswith("DummyDepthEstimator")

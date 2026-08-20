@@ -3,15 +3,16 @@ E2 extra columns — no new detector.
 
 After NID, project the cloud with ``T_hat`` and report:
 
-1. **NID residual vs the GT-projected cloud.** Same histogram NID as the refine
-   (:func:`~pseudocal.cascade.nid_refine.nid_from_pairs`), comparing grayscale
-   samples of *the same LiDAR points* at the predicted projection vs the
-   GT projection. 0 when ``T_hat = T_gt`` (projections agree).
+1. **``nid_vs_gt`` (diagnostic only).** Same histogram NID as the refine,
+   comparing grayscale samples of *the same LiDAR points* at the predicted
+   projection vs the GT projection. 0 when ``T_hat = T_gt``. **Never a gate
+   input** — it needs ground truth.
 2. **Mean point-to-edge distance (px).** Project with ``T_hat``, then the L2
    distance-transform to PseudoCal's existing Canny
    (:func:`~pseudocal.pseudolidar.canny_edge_mask` at the same 50/150
    thresholds, ``dilate=0`` so the distance is to the edge itself).
-3. **Fusion-safe gate.** Abstain if (1) **or** the SE(3) magnitude of
+3. **Fusion-safe gate (no GT at test time).** Abstain if photometric
+   ``NID(image, LiDAR | T_hat)`` **or** the SE(3) magnitude of
    ``T_NID · T_cascade⁻¹`` exceeds a threshold. Thresholds are the 95th
    percentiles on a val split among frames whose post-NID pose is already
    accurate (rot MAE < 2°, trans MAE < 20 cm); see :func:`fit_gate_thresholds`.
@@ -31,6 +32,7 @@ from unical.utils.transform import Transform
 from pseudocal.cascade.nid_refine import (
     NIDConfig,
     image_feature_map,
+    nid_cost,
     nid_from_pairs,
     project_lidar_indexed,
     sample_image_at,
@@ -120,9 +122,9 @@ def nid_update_se3(T_nid: Transform, T_cascade: Transform) -> float:
 
 @dataclass
 class GateThresholds:
-    """Val-fitted abstain thresholds for the E2 fusion-safe gate."""
+    """Val-fitted abstain thresholds for the E2 fusion-safe gate (no GT)."""
 
-    tau_nid_vs_gt: float
+    tau_nid_photometric: float
     tau_se3: float
     rule: str
     n_val: int
@@ -134,11 +136,16 @@ class GateThresholds:
     def to_dict(self) -> dict:
         return asdict(self)
 
-    def pass_frame(self, nid_vs_gt: float, se3_mag: float) -> bool:
-        """True = fusion-safe (do not abstain)."""
-        if not np.isfinite(nid_vs_gt) or not np.isfinite(se3_mag):
+    def pass_frame(self, nid_photometric: float, se3_mag: float) -> bool:
+        """
+        True = fusion-safe (do not abstain).
+
+        Inputs are GT-free: photometric NID(image, LiDAR | T_hat) and
+        se3(T_NID T_cascade⁻¹). ``nid_vs_gt`` must never be passed here.
+        """
+        if not np.isfinite(nid_photometric) or not np.isfinite(se3_mag):
             return False
-        return nid_vs_gt <= self.tau_nid_vs_gt and se3_mag <= self.tau_se3
+        return nid_photometric <= self.tau_nid_photometric and se3_mag <= self.tau_se3
 
 
 def _percentile(values: np.ndarray, q: float) -> float:
@@ -149,12 +156,13 @@ def _percentile(values: np.ndarray, q: float) -> float:
 
 def fit_gate_thresholds(val_rows: list[dict]) -> GateThresholds:
     """
-    Fit ``(τ_nid, τ_se3)`` on val.
+    Fit ``(τ_nid_photometric, τ_se3)`` on val. Both signals are GT-free.
 
     Rule (documented for the paper): among val frames whose post-NID pose
     satisfies rot MAE < 2° **and** trans MAE < 20 cm, take the 95th percentile
-    of ``nid_vs_gt`` and of ``se3_nid_update``. A test frame **passes** iff
-    both signals are ≤ those percentiles (abstain if either exceeds).
+    of photometric ``NID(image, LiDAR | T_hat)`` and of ``se3_nid_update``.
+    A test frame **passes** iff both signals are ≤ those percentiles (abstain
+    if either exceeds). ``nid_vs_gt`` is ignored.
 
     Fallback if fewer than :data:`MIN_VAL_POSITIVES` accurate val frames:
     the same percentiles over *all* val frames, recorded in ``rule``.
@@ -164,7 +172,7 @@ def fit_gate_thresholds(val_rows: list[dict]) -> GateThresholds:
             "E2 fusion-safe gate needs a val split to set thresholds "
             "(KITTI-C2L train.parquet sequence 07, or pass --val-limit)."
         )
-    nids = np.array([float(r["nid_vs_gt"]) for r in val_rows], dtype=np.float64)
+    nids = np.array([float(r["nid_photometric_after"]) for r in val_rows], dtype=np.float64)
     se3s = np.array([float(r["se3_nid_update"]) for r in val_rows], dtype=np.float64)
     good = np.array(
         [
@@ -177,10 +185,12 @@ def fit_gate_thresholds(val_rows: list[dict]) -> GateThresholds:
     if n_pos >= MIN_VAL_POSITIVES:
         used = good
         rule = (
-            f"95th percentile of nid_vs_gt and se3(T_NID T_cascade^{{-1}}) on val "
-            f"frames with post-NID rot MAE < {VAL_ROT_MAX_DEG:g}° and trans MAE < "
-            f"{VAL_TRANS_MAX_CM:g} cm (n_positive={n_pos}/{len(val_rows)}). "
-            f"Test frame passes iff nid_vs_gt ≤ τ_nid AND se3 ≤ τ_se3."
+            f"95th percentile of photometric NID(image, LiDAR | T_hat) and "
+            f"se3(T_NID T_cascade^{{-1}}) on val frames with post-NID rot MAE < "
+            f"{VAL_ROT_MAX_DEG:g}° and trans MAE < {VAL_TRANS_MAX_CM:g} cm "
+            f"(n_positive={n_pos}/{len(val_rows)}). "
+            f"Test frame passes iff nid_photometric ≤ τ_nid AND se3 ≤ τ_se3. "
+            f"nid_vs_gt is diagnostic only and is not a gate input."
         )
     else:
         used = np.ones(len(val_rows), dtype=bool)
@@ -188,11 +198,12 @@ def fit_gate_thresholds(val_rows: list[dict]) -> GateThresholds:
             f"Fallback: fewer than {MIN_VAL_POSITIVES} val frames inside "
             f"{VAL_ROT_MAX_DEG:g}°/{VAL_TRANS_MAX_CM:g} cm, so τ is the 95th "
             f"percentile over all {len(val_rows)} val frames. "
-            f"Test frame passes iff nid_vs_gt ≤ τ_nid AND se3 ≤ τ_se3."
+            f"Test frame passes iff nid_photometric ≤ τ_nid AND se3 ≤ τ_se3. "
+            f"nid_vs_gt is diagnostic only and is not a gate input."
         )
     finite = used & np.isfinite(nids) & np.isfinite(se3s)
     return GateThresholds(
-        tau_nid_vs_gt=_percentile(nids[finite], VAL_PERCENTILE),
+        tau_nid_photometric=_percentile(nids[finite], VAL_PERCENTILE),
         tau_se3=_percentile(se3s[finite], VAL_PERCENTILE),
         rule=rule,
         n_val=len(val_rows),
@@ -209,14 +220,16 @@ def e2_extra_columns(
     K: np.ndarray,
     cfg: NIDConfig | None = None,
 ) -> dict[str, float]:
-    """The three E2 numbers plus the SE(3) signal the gate consumes."""
+    """E2 numbers: diagnostic ``nid_vs_gt``, Canny distance, plus GT-free gate signals."""
     cfg = cfg or NIDConfig()
     nid_gt = nid_vs_gt_projection(image_rgb, pcl, T_hat, T_gt, K, cfg)
+    nid_photo = nid_cost(image_rgb, pcl, T_hat, K, cfg)
     pte = mean_point_to_edge_px(image_rgb, pcl, T_hat, K, cfg)
     se3 = nid_update_se3(T_hat, T_cascade)
     rot, trans = pose_errors(T_hat, T_gt)
     return {
-        "nid_vs_gt": nid_gt,
+        "nid_vs_gt": nid_gt,  # diagnostic only — not a gate input
+        "nid_photometric_after": nid_photo,
         "mean_point_to_edge_px": pte,
         "se3_nid_update": se3,
         "rot_mae_deg": rot,

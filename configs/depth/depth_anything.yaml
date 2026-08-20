@@ -7,3 +7,4 @@ _target_: pseudocal.depth.depth_anything.DepthAnythingV2MetricEstimator
 model_id:   depth-anything/Depth-Anything-V2-Metric-Outdoor-Large-hf
 infer_size: 518     # multiple of 14 (DINOv2 patch size)
 max_depth:  80.0    # metres
+local_files_only: false  # ICRA E0–E3 sets true and points model_id at a local snapshot

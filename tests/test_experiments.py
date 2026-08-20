@@ -13,7 +13,11 @@ from pseudocal.cascade.experiments import (  # noqa: E402
     run_experiment,
     write_results,
 )
-from pseudocal.cascade.local_data import MissingLocalDataError, require_kitti_c2l  # noqa: E402
+from pseudocal.cascade.local_data import (  # noqa: E402
+    MissingLocalDataError,
+    require_depth_checkpoint,
+    require_kitti_c2l,
+)
 
 
 def test_require_kitti_c2l_errors_with_expected_layout(tmp_path: Path) -> None:
@@ -21,6 +25,22 @@ def test_require_kitti_c2l_errors_with_expected_layout(tmp_path: Path) -> None:
         require_kitti_c2l(tmp_path / "missing")
     assert "PSEUDOCAL_KITTI_C2L" in str(exc.value)
     assert "train.parquet" in str(exc.value) or "test.parquet" in str(exc.value)
+
+
+def test_require_depth_checkpoint_errors_without_snapshot(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("PSEUDOCAL_DEPTH_CKPT", str(tmp_path / "also-missing"))
+    monkeypatch.setattr("pseudocal.cascade.local_data.huggingface_depth_snapshot", lambda: None)
+    with pytest.raises(MissingLocalDataError, match="Depth Anything") as exc:
+        require_depth_checkpoint(tmp_path / "no-such-depth")
+    assert "Dummy depth is not the paper path" in str(exc.value)
+    assert "never download" in str(exc.value)
+
+
+def test_require_depth_checkpoint_accepts_local_snapshot(tmp_path: Path) -> None:
+    snap = tmp_path / "depth_anything"
+    snap.mkdir()
+    (snap / "config.json").write_text("{}")
+    assert require_depth_checkpoint(snap) == snap
 
 
 def test_run_experiment_skips_without_dataset(tmp_path: Path) -> None:

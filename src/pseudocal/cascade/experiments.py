@@ -5,7 +5,8 @@ E0  cascade vs UniCal++-only (no PseudoPillars) on the same KITTI-C2L init
 E1  extreme-range stress (±180° yaw on T_gt)
 E2  NID refine from identity / PseudoPillars-only / full cascade
     + extra columns (cached next to E2):
-      nid_vs_gt, mean_point_to_edge_px, fusion_safe (val-gated)
+      nid_vs_gt (diagnostic), mean_point_to_edge_px,
+      fusion_safe (val-gated on photometric NID + SE(3), no GT)
 E3  stage ablation + ms/frame (CPU/MPS timing)
 
 Learned forwards are frozen and cached. Missing KITTI-C2L / checkpoints
@@ -18,7 +19,7 @@ import csv
 import json
 import math
 import time
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -41,8 +42,9 @@ from pseudocal.cascade.local_data import (
     EXPECTED_PATHS,
     default_paths,
     require_checkpoints,
+    require_depth_checkpoint,
 )
-from pseudocal.cascade.nid_refine import NIDConfig, NIDRefineStage, refine_extrinsic
+from pseudocal.cascade.nid_refine import NIDConfig, NIDRefineStage, nid_cost, refine_extrinsic
 from pseudocal.cascade.runner import (
     CascadeCalibrator,
     CascadeTrace,
@@ -69,6 +71,8 @@ PIPELINE_STAGES: dict[str, tuple[str, ...]] = {
 }
 E2_INITS: tuple[str, ...] = ("identity", "pp_only", "full")
 LEARNED_CKPT_STAGES = ("pseudopillars", "unical_m", "unical_s")
+SMOKE_LIMIT = 8
+PAPER_DEPTH = "depth_anything"
 
 
 def _metrics_summary(preds: list[Transform], gts: list[Transform]) -> dict[str, float]:
@@ -136,15 +140,21 @@ def load_stage_weights(
 def compose_cascade_cfg(
     kitti_raw: str | Path,
     *,
-    depth: str = "dummy",
+    depth: str = PAPER_DEPTH,
     accelerator: str = "auto",
+    depth_model_id: str | Path | None = None,
+    local_files_only: bool = True,
 ) -> Any:
-    """Hydra compose of ``configs/cascade.yaml`` without downloading new backbones."""
+    """Hydra compose of ``configs/cascade.yaml``. Paper path never downloads depth."""
     overrides = [
         f"data_dir={kitti_raw}",
         f"depth={depth}",
         f"accelerator={accelerator}",
     ]
+    if depth == PAPER_DEPTH:
+        overrides.append(f"depth.local_files_only={str(local_files_only).lower()}")
+        if depth_model_id is not None:
+            overrides.append(f"depth.model_id={depth_model_id}")
     from hydra.core.global_hydra import GlobalHydra
 
     if GlobalHydra.instance().is_initialized():
@@ -183,6 +193,7 @@ class ExperimentPaths:
     kitti_c2l: Path
     ckpt_dir: Path
     cache_dir: Path
+    depth_ckpt: Path = field(default_factory=lambda: default_paths()["depth_ckpt"])
 
     @classmethod
     def resolve(
@@ -191,6 +202,7 @@ class ExperimentPaths:
         kitti_c2l: str | Path | None = None,
         ckpt_dir: str | Path | None = None,
         cache_dir: str | Path | None = None,
+        depth_ckpt: str | Path | None = None,
     ) -> ExperimentPaths:
         defaults = default_paths()
         return cls(
@@ -198,6 +210,7 @@ class ExperimentPaths:
             kitti_c2l=Path(kitti_c2l) if kitti_c2l else defaults["kitti_c2l"],
             ckpt_dir=Path(ckpt_dir) if ckpt_dir else defaults["ckpt_dir"],
             cache_dir=Path(cache_dir) if cache_dir else defaults["cache_dir"],
+            depth_ckpt=Path(depth_ckpt) if depth_ckpt else defaults["depth_ckpt"],
         )
 
 
@@ -209,7 +222,7 @@ class ExperimentRunner:
         paths: ExperimentPaths,
         *,
         device: torch.device | str = "auto",
-        depth: str = "dummy",
+        depth: str = PAPER_DEPTH,
         nid_cfg: NIDConfig | None = None,
         force_forward: bool = False,
         seed: int = 42,
@@ -247,7 +260,15 @@ class ExperimentRunner:
         if self._stages is not None:
             return self._stages
         ckpts = require_checkpoints(self.paths.ckpt_dir, LEARNED_CKPT_STAGES)
-        cfg = compose_cascade_cfg(self.paths.kitti_raw, depth=self.depth)
+        depth_model_id = None
+        if self.depth == PAPER_DEPTH:
+            depth_model_id = require_depth_checkpoint(self.paths.depth_ckpt)
+        cfg = compose_cascade_cfg(
+            self.paths.kitti_raw,
+            depth=self.depth,
+            depth_model_id=depth_model_id,
+            local_files_only=self.depth == PAPER_DEPTH,
+        )
         self._stages = build_learned_stages(cfg, ckpts, self.device)
         del needed
         for stage in self._stages.values():
@@ -419,6 +440,10 @@ def _e2_row(
         T_nid = hit["T_nid"]
         cols = hit["columns"]
         cached_e2 = True
+        if "nid_photometric_after" not in cols:
+            cols["nid_photometric_after"] = nid_cost(
+                raw.image_rgb, raw.pcl, T_nid, raw.K, runner.nid_cfg
+            )
     else:
         T_nid, nid_before, nid_after = runner.run_nid(raw, T_cascade)
         cols = e2_extra_columns(
@@ -430,7 +455,7 @@ def _e2_row(
         cached_e2 = False
     fusion = None
     if gate is not None:
-        fusion = bool(gate.pass_frame(cols["nid_vs_gt"], cols["se3_nid_update"]))
+        fusion = bool(gate.pass_frame(cols["nid_photometric_after"], cols["se3_nid_update"]))
     return _row_base(
         raw,
         {
@@ -456,7 +481,7 @@ def run_e2(
     runner.cache.save_gate(gate.to_dict())
     # Re-stamp val fusion_safe now that τ is known.
     for row in val_rows:
-        row["fusion_safe"] = gate.pass_frame(row["nid_vs_gt"], row["se3_nid_update"])
+        row["fusion_safe"] = gate.pass_frame(row["nid_photometric_after"], row["se3_nid_update"])
 
     rows: list[dict[str, Any]] = list(val_rows)
     for raw in test:
@@ -485,9 +510,10 @@ def run_e2(
         "experiment": "E2",
         "description": (
             "NID refine from identity / PseudoPillars-only / full cascade. "
-            "Extra columns (cached under cache/e2/): nid_vs_gt (same NID score, "
-            "T_hat projection vs GT projection), mean_point_to_edge_px (PseudoCal "
-            "Canny), fusion_safe (val-gated)."
+            "Extra columns (cached under cache/e2/): nid_vs_gt (diagnostic only, "
+            "T_hat vs GT projection), mean_point_to_edge_px (PseudoCal Canny), "
+            "fusion_safe (val-gated on photometric NID(image, LiDAR | T_hat) and "
+            "se3(T_NID T_cascade^{-1}); nid_vs_gt is never a gate input)."
         ),
         "n_test": len(test),
         "n_val": len(val),
@@ -547,19 +573,27 @@ def run_experiment(
     name: str,
     *,
     paths: ExperimentPaths | None = None,
-    limit: int = 8,
-    val_limit: int = 8,
+    limit: int | None = None,
+    val_limit: int | None = None,
     val_sequence: str = "07",
     accelerator: str = "auto",
-    depth: str = "dummy",
+    depth: str = PAPER_DEPTH,
+    smoke: bool = False,
     force_forward: bool = False,
     out: str | Path | None = None,
     seed: int = 42,
     nid_cfg: NIDConfig | None = None,
 ) -> dict[str, Any]:
-    """Entry used by ``scripts/run_icra2027.py``. ``name`` is E0/E1/E2/E3."""
+    """Entry used by ``scripts/run_icra2027.py``. ``name`` is E0/E1/E2/E3.
+
+    Paper default is the full KITTI-C2L split and on-disk Depth-Anything.
+    ``smoke=True`` (or ``--smoke``) caps at :data:`SMOKE_LIMIT` frames.
+    """
     name = name.upper()
     paths = paths or ExperimentPaths.resolve()
+    if smoke:
+        limit = SMOKE_LIMIT if limit is None else limit
+        val_limit = SMOKE_LIMIT if val_limit is None else val_limit
     runner = ExperimentRunner(
         paths,
         device=accelerator,

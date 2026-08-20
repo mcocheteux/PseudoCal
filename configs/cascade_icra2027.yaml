@@ -1,25 +1,32 @@
 # ICRA 2027 BEV-to-Direct cascade: frozen PseudoPillars → UniCal-M → UniCal-S → NID.
 #
-# Default depth=dummy so construction does not download a new backbone.
-# Point at real checkpoints + depth=depth_anything only when those weights
-# already live on disk (MacBook / HF cache).
+# Paper path uses the on-disk Depth-Anything snapshot (NOT dummy). Dummy
+# PseudoPillars is not ±180° capture and must not fill the E1 cache.
+# Point depth.model_id at $PSEUDOCAL_DEPTH_CKPT (default
+# logs/checkpoints/depth_anything) and keep local_files_only=true so nothing
+# is downloaded. Fail if that snapshot is missing.
 #
 #   python cascade.py --config-name=cascade_icra2027 \
-#       data_dir=/path/to/kitti_raw limit=8 \
+#       data_dir=/path/to/kitti_raw \
 #       +ckpt.pseudopillars=logs/checkpoints/pseudopillars/last.ckpt \
 #       +ckpt.unical_m=logs/checkpoints/unical_m/last.ckpt \
 #       +ckpt.unical_s=logs/checkpoints/unical_s/last.ckpt
 #
-# Paper tables: python scripts/run_icra2027.py E0  (and E1, E2, E3).
+# Full-split paper tables: python scripts/run_icra2027.py E0
+# 8-frame smoke only:      python scripts/run_icra2027.py E0 --smoke
 
 defaults:
   - cascade
-  - override /depth: dummy
   - _self_
 
-limit: 8
+limit: null
 accelerator: auto
 cache_dir: logs/cascade_cache
 
 nid:
   enabled: true
+
+# Keep cascade.yaml's depth=depth_anything. Local snapshot only.
+depth:
+  local_files_only: true
+  model_id: ${oc.env:PSEUDOCAL_DEPTH_CKPT,logs/checkpoints/depth_anything}

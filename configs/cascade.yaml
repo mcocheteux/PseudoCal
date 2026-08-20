@@ -11,7 +11,8 @@
 # Optional 4th stage (ICRA 2027 BEV-to-Direct photometric refine):
 #   python cascade.py ... nid.enabled=true
 #
-# Does not download new backbones. depth=dummy keeps construction offline.
+# Does not download new backbones. ICRA paper path uses an on-disk Depth-Anything
+# snapshot (see cascade_icra2027.yaml); dummy depth is smoke/tests only.
 
 defaults:
   - depth: depth_anything

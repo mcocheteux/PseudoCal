@@ -34,6 +34,8 @@ class DepthAnythingV2MetricEstimator(DepthEstimator):
                      the ViT. Depth is bilinearly resampled back to the input size.
         max_depth:   Upper clamp on the returned metric depth, in metres. Acts as a
                      guard against rare large outliers from the network.
+        local_files_only: If True, ``from_pretrained`` must hit a local snapshot
+                     (paper/E0–E3 path). Never downloads.
     """
 
     def __init__(
@@ -41,17 +43,20 @@ class DepthAnythingV2MetricEstimator(DepthEstimator):
         model_id: str = "depth-anything/Depth-Anything-V2-Metric-Outdoor-Large-hf",
         infer_size: int = 518,
         max_depth: float = 80.0,
+        local_files_only: bool = False,
     ) -> None:
         super().__init__()
         # Imported lazily so the (heavy) transformers import only happens when this
         # estimator is actually instantiated — tests use the Dummy estimator.
         from transformers import AutoImageProcessor, DepthAnythingForDepthEstimation
 
-        self.model = DepthAnythingForDepthEstimation.from_pretrained(model_id)
+        self.model = DepthAnythingForDepthEstimation.from_pretrained(
+            model_id, local_files_only=local_files_only
+        )
 
         # Pull the model's own normalisation statistics from its image processor so
         # we feed it pixel values in exactly the distribution it was trained on.
-        processor = AutoImageProcessor.from_pretrained(model_id)
+        processor = AutoImageProcessor.from_pretrained(model_id, local_files_only=local_files_only)
         mean = getattr(processor, "image_mean", _IMAGENET_MEAN)
         std = getattr(processor, "image_std", _IMAGENET_STD)
         self.register_buffer("_in_mean", torch.tensor(_IMAGENET_MEAN).view(1, 3, 1, 1))

@@ -59,6 +59,6 @@ def test_e2_cache_round_trip(tmp_path) -> None:
     np.testing.assert_allclose(hit["T_nid"].matrix, T_n.matrix, atol=1e-6)
     assert hit["columns"]["nid_vs_gt"] == pytest.approx(0.12)
     assert hit["columns"]["mean_point_to_edge_px"] == pytest.approx(3.4)
-    gate = {"tau_nid_vs_gt": 0.2, "tau_se3": 0.1, "rule": "test"}
+    gate = {"tau_nid_photometric": 0.2, "tau_se3": 0.1, "rule": "test"}
     cache.save_gate(gate)
-    assert cache.load_gate()["tau_nid_vs_gt"] == pytest.approx(0.2)
+    assert cache.load_gate()["tau_nid_photometric"] == pytest.approx(0.2)

@@ -79,23 +79,56 @@ def test_se3_magnitude_identity_is_zero() -> None:
 
 def test_gate_thresholds_from_val_then_pass_rate() -> None:
     good = [
-        {"nid_vs_gt": 0.05, "se3_nid_update": 0.01, "rot_mae_deg": 0.4, "trans_mae_cm": 3.0}
+        {
+            "nid_photometric_after": 0.05,
+            "nid_vs_gt": 0.99,  # diagnostic; must not drive the gate
+            "se3_nid_update": 0.01,
+            "rot_mae_deg": 0.4,
+            "trans_mae_cm": 3.0,
+        }
         for _ in range(8)
     ]
     bad = [
-        {"nid_vs_gt": 0.8, "se3_nid_update": 0.5, "rot_mae_deg": 12.0, "trans_mae_cm": 40.0}
+        {
+            "nid_photometric_after": 0.8,
+            "nid_vs_gt": 0.01,
+            "se3_nid_update": 0.5,
+            "rot_mae_deg": 12.0,
+            "trans_mae_cm": 40.0,
+        }
         for _ in range(4)
     ]
     gate = fit_gate_thresholds(good + bad)
     assert gate.n_val_positive == 8
     assert gate.percentile == VAL_PERCENTILE
+    assert "nid_vs_gt" not in gate.to_dict()
+    assert "tau_nid_photometric" in gate.to_dict()
     assert gate.pass_frame(0.05, 0.01)
     assert not gate.pass_frame(0.9, 0.01)
     assert not gate.pass_frame(0.05, 0.9)
-    # Test pass rate on a held-out copy of the same split of goods/bads.
     test = good[:4] + bad[:2]
-    n_pass = sum(1 for r in test if gate.pass_frame(r["nid_vs_gt"], r["se3_nid_update"]))
+    n_pass = sum(
+        1 for r in test if gate.pass_frame(r["nid_photometric_after"], r["se3_nid_update"])
+    )
     assert n_pass == 4
+
+
+def test_gate_ignores_nid_vs_gt_even_when_gt_disagrees() -> None:
+    """Oracle-killer: high nid_vs_gt must not abstain a photometrically consistent frame."""
+    rows = [
+        {
+            "nid_photometric_after": 0.04,
+            "nid_vs_gt": 0.95,
+            "se3_nid_update": 0.02,
+            "rot_mae_deg": 0.5,
+            "trans_mae_cm": 4.0,
+        }
+        for _ in range(6)
+    ]
+    gate = fit_gate_thresholds(rows)
+    assert gate.pass_frame(0.04, 0.02)
+    # pass_frame has no nid_vs_gt argument — photometric + SE(3) only.
+    assert gate.pass_frame.__code__.co_varnames[1:3] == ("nid_photometric", "se3_mag")
 
 
 def test_fit_gate_requires_val() -> None:

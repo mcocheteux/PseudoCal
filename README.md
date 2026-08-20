@@ -163,8 +163,9 @@ python cascade.py data_dir=/path/to/kitti_raw \
 ```
 
 Optional 4th stage (classical NID photometric refine, CPU): `nid.enabled=true`, or
-`python cascade.py --config-name=cascade_icra2027 ...` (`depth=dummy` so nothing
-new is downloaded).
+`python cascade.py --config-name=cascade_icra2027 ...` (on-disk Depth-Anything
+snapshot at `$PSEUDOCAL_DEPTH_CKPT` / `logs/checkpoints/depth_anything`; dummy is
+not the paper path).
 
 ### ICRA 2027 BEV-to-Direct (E0–E3, MacBook)
 
@@ -172,13 +173,17 @@ The paper method is the frozen cascade plus a 6-DoF NID refine
 (`src/pseudocal/cascade/nid_refine.py`) that polishes the pose inside the
 photometric basin after PseudoPillars has captured ±180° yaw. **No training.**
 Neural forwards are cached so a MacBook does not re-download or re-forward.
+**Do not fill that cache with `depth=dummy`** — dummy PseudoPillars is not
+±180° capture and poisons E1.
 
 ```bash
-# defaults: 8 frames, depth=dummy, cache at logs/cascade_cache
+# paper default: full KITTI-C2L split + on-disk Depth-Anything
 python scripts/run_icra2027.py E0
 python scripts/run_icra2027.py E1
 python scripts/run_icra2027.py E2   # NID from identity / PP-only / full cascade
-python scripts/run_icra2027.py E3   # stage ablation + ms/frame (CPU/MPS)
+python scripts/run_icra2027.py E3 --accelerator mps
+
+python scripts/run_icra2027.py E0 --smoke   # 8 frames only; not the paper table
 ```
 
 | Exp | What |
@@ -190,9 +195,9 @@ python scripts/run_icra2027.py E3   # stage ablation + ms/frame (CPU/MPS)
 
 **E2 extra columns** (CSV/JSON, cached under `logs/cascade_cache/e2/`):
 
-1. `nid_vs_gt` — same histogram NID as the refine, predicted projection vs GT projection (grayscale samples of the same LiDAR points). 0 when `T_hat = T_gt`.
+1. `nid_vs_gt` — **diagnostic only** (same histogram NID, predicted vs GT projection). Never a gate input; needs GT.
 2. `mean_point_to_edge_px` — mean L2 pixel distance from `T_hat`-projected LiDAR to PseudoCal's Canny (`canny_edge_mask`, thresholds 50/150, no extra detector).
-3. `fusion_safe` — pass iff `nid_vs_gt ≤ τ_nid` **and** `se3(T_NID T_cascade⁻¹) ≤ τ_se3`. Thresholds are the **95th percentile on val** (KITTI-C2L `train.parquet` sequence `07`) among frames with post-NID rot MAE < 2° and trans MAE < 20 cm. Abstain if either signal exceeds. `test_pass_rate` is the fraction of test frames that pass.
+3. `fusion_safe` — pass iff photometric `NID(image, LiDAR | T_hat) ≤ τ_nid` **and** `se3(T_NID T_cascade⁻¹) ≤ τ_se3`. Both signals are GT-free. Thresholds are the **95th percentile on val** (KITTI-C2L `train.parquet` sequence `07`) among frames with post-NID rot MAE < 2° and trans MAE < 20 cm. Abstain if either exceeds. `test_pass_rate` is the fraction of test frames that pass.
 
 Expected local paths (nothing is downloaded):
 
@@ -200,13 +205,17 @@ Expected local paths (nothing is downloaded):
 KITTI raw:    $PSEUDOCAL_KITTI_RAW   (default data/kitti_raw)
 KITTI-C2L:    $PSEUDOCAL_KITTI_C2L   (default data/kitti_c2l)  # train.parquet, test.parquet
 Checkpoints:  $PSEUDOCAL_CKPT_DIR    (default logs/checkpoints/{pseudopillars,unical_m,unical_s}/last.ckpt)
+Depth:        $PSEUDOCAL_DEPTH_CKPT  (default logs/checkpoints/depth_anything)
+              local HF snapshot of Depth-Anything-V2-Metric-Outdoor-Large-hf
+              (config.json + weights). Fail if missing; never download.
 Cache:        $PSEUDOCAL_CACHE_DIR   (default logs/cascade_cache)
 ```
 
-If KITTI-C2L or checkpoints are missing the script exits with a clear error (exit 2)
-instead of fetching data. Build the cache once with checkpoints present, then replay
-on the MacBook (`--accelerator mps` for frozen forwards; NID always CPU). Writes
-`<stem>.json` and `<stem>.csv` (default `logs/icra2027/E{0,1,2,3}`).
+If KITTI-C2L, stage checkpoints, or the depth snapshot are missing the script exits
+with a clear error (exit 2) instead of fetching data. Build the cache once with
+those present, then replay on the MacBook (`--accelerator mps` for frozen
+forwards; NID always CPU). Writes `<stem>.json` and `<stem>.csv` (default
+`logs/icra2027/E{0,1,2,3}`).
 
 ### Tests
 
